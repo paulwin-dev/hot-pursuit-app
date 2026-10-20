@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
-const kApiUrl = 'https://bindable-shirl-molluscoid.ngrok-free.dev';
+const kApiUrl = 'https://hot-pursuit-api.onrender.com';
 
 const cBg = Color(0xFF0F1724);
 const cPanel = Color(0xFF17233A);
