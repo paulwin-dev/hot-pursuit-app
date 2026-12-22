@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
-const kApiUrl = 'https://hot-pursuit-api.onrender.com';
+/// Override for local testing: --dart-define=API_URL=http://localhost:3000
+const kApiUrl = String.fromEnvironment('API_URL', defaultValue: 'https://hot-pursuit-api.onrender.com');
 
 const cBg = Color(0xFF0F1724);
 const cPanel = Color(0xFF17233A);
@@ -14,6 +15,8 @@ const cCaught = Color(0xFF7D8799);
 const cMe = Color(0xFF4D8DFF);
 const cField = Color(0xFF0B1220);
 const cDanger = Color(0xFFB3261E);
+const cZone = Color(0xFFA77BFF);
+const cPowerup = Color(0xFFFFC94D);
 
 ThemeData buildTheme() {
   final base = ThemeData.dark(useMaterial3: true);

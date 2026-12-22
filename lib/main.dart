@@ -42,7 +42,10 @@ class ToastLayer extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: c,
         builder: (_, __) => Positioned(
-          top: MediaQuery.of(context).padding.top + 76,
+          // below the HUD and its "outside the circle" banners
+          top: MediaQuery.of(context).padding.top +
+              (c.state?.zone == null ? 76 : 114) +
+              46 * (c.live.runners.length + (c.live.outside ? 1 : 0)),
           left: 0,
           right: 0,
           child: IgnorePointer(
@@ -51,7 +54,7 @@ class ToastLayer extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: Material(
-                    color: switch (t.kind) { 'warn' => cHunter, 'err' => cDanger, _ => cText },
+                    color: switch (t.kind) { 'warn' => cHunter, 'err' => cDanger, 'power' => cPowerup, _ => cText },
                     elevation: 6,
                     borderRadius: BorderRadius.circular(12),
                     child: Container(
@@ -60,7 +63,7 @@ class ToastLayer extends StatelessWidget {
                       child: Text(t.msg,
                           style: TextStyle(
                               fontWeight: FontWeight.w700,
-                              color: switch (t.kind) { 'warn' => const Color(0xFF1A0903), 'err' => Colors.white, _ => cBg })),
+                              color: switch (t.kind) { 'warn' || 'power' => const Color(0xFF1A0903), 'err' => Colors.white, _ => cBg })),
                     ),
                   ),
                 ),

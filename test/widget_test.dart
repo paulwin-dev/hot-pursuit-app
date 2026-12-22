@@ -1,30 +1,27 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-import 'package:hot_pursuit/main.dart';
+import 'package:hot_pursuit/models.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  test('zone shrinks linearly and then stays at its smallest radius', () {
+    final z = Zone.fromJson({
+      'lat': 52.5, 'lng': 13.4, 'startRadius': 500, 'endRadius': 100, 'startsAt': 1000, 'smallestAt': 2000,
+    });
+    expect(z.radiusAt(0), 500);
+    expect(z.radiusAt(1500), 300);
+    expect(z.radiusAt(2000), 100);
+    expect(z.radiusAt(9000), 100);
+  });
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+  test('config from a server without the modes uses the defaults', () {
+    final c = Config.fromJson({'roleMode': 'random', 'hunters': 1});
+    expect(c.fortnite, false);
+    expect(c.powerups, false);
+    expect(c.zoneLat, null);
+    expect([c.zoneEndPercent, c.powerupChance, c.powerupRange], [20, 15, 300]);
+  });
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
-
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+  test('distances are readable', () {
+    expect(fmtDist(99.6), '100 m');
+    expect(fmtDist(1250), '1.25 km');
   });
 }

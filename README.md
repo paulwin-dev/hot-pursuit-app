@@ -4,7 +4,8 @@
     flutter pub get
     flutter run
 
-Server URL: `kApiUrl` in `lib/theme.dart`.
+Server URL: `kApiUrl` in `lib/theme.dart`. For local testing, run with
+`--dart-define=API_URL=http://localhost:3000`.
 
 ## Platform setup
 **Android** `android/app/src/main/AndroidManifest.xml` (inside <manifest>):
@@ -20,7 +21,8 @@ Server URL: `kApiUrl` in `lib/theme.dart`.
 During a game, Android asks for notification permission and displays an ongoing
 location-sharing notification. Location reveals trigger a vibrating
 notification. On Android 8 and later, notification channels are controlled by
-system settings. If notifications are muted, enable **Location reveals** and
+system settings. If notifications are muted, enable **Location reveals**,
+**Circle and powerups** and
 **Manhunt location sharing** in the app's notification settings; Android does
 not let apps silently change a channel's visibility.
 

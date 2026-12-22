@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'controller.dart';
+import 'mode_settings.dart';
 import 'models.dart';
 import 'theme.dart';
 
@@ -47,20 +48,22 @@ class LobbyScreen extends StatelessWidget {
               Panel(children: [
                 const Text('Settings', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                 _seg(cfg.roleMode, host),
-                Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
                   if (!manual) ...[
                     Expanded(
-                        child: NumField('Hunters', cfg.hunters, host, (v) => c.sendConfig(hunters: v))),
+                        child: NumField('Hunters', cfg.hunters, host, (v) => c.sendConfig({'hunters': v}))),
                     const SizedBox(width: 12),
                   ],
                   Expanded(
-                      child: NumField('Total time (min)', cfg.totalMinutes, host, (v) => c.sendConfig(total: v))),
+                      child: NumField('Total time (min)', cfg.totalMinutes, host, (v) => c.sendConfig({'totalMinutes': v}))),
                   const SizedBox(width: 12),
                   Expanded(
-                      child: NumField('Reveal every (min)', cfg.revealMinutes, host, (v) => c.sendConfig(reveal: v))),
+                      child: NumField('Reveal every (min)', cfg.revealMinutes, host, (v) => c.sendConfig({'revealMinutes': v}))),
                 ]),
                 if (host && manual) AppButton('Shuffle roles', c.randomize, kind: BtnKind.ghost),
               ]),
+              const SizedBox(height: 18),
+              ModeSettings(c),
               const SizedBox(height: 18),
               Panel(children: [
                 Text('Players (${st.players.length})', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
@@ -85,7 +88,7 @@ class LobbyScreen extends StatelessWidget {
   Widget _seg(String mode, bool host) {
     Widget b(String m, String label) => Expanded(
           child: InkWell(
-            onTap: host ? () => c.sendConfig(roleMode: m) : null,
+            onTap: host ? () => c.sendConfig({'roleMode': m}) : null,
             child: Container(
               padding: const EdgeInsets.symmetric(vertical: 10),
               alignment: Alignment.center,

@@ -10,9 +10,11 @@ import 'package:socket_io_client/socket_io_client.dart' as io;
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'models.dart';
+import 'modes.dart';
 import 'theme.dart';
 
 const _revealNotificationChannelId = 'location_reveals_v1';
+const _eventNotificationChannelId = 'game_events_v1';
 final _revealVibrationPattern = Int64List.fromList([0, 500, 250, 500]);
 
 class GameController extends ChangeNotifier {
@@ -34,10 +36,14 @@ class GameController extends ChangeNotifier {
   String? gpsErr;
   Map<String, RevealedLoc> locations = {};
   int? lastRevealAt;
+  int hiddenRunners = 0;
+  Live live = Live.fromJson({});
   bool announced = false;
   final List<ToastMsg> toasts = [];
   bool _entering = false;
   StreamSubscription<Position>? _sub;
+  int _lastLiveSent = 0;
+  int _notificationId = 10;
 
   GameController._(this.prefs) {
     final rnd = Random();
@@ -61,22 +67,33 @@ class GameController extends ChangeNotifier {
           ),
         ),
       );
-      await _notifications
-          .resolvePlatformSpecificImplementation<
-              AndroidFlutterLocalNotificationsPlugin>()
-          ?.createNotificationChannel(
-            AndroidNotificationChannel(
-              _revealNotificationChannelId,
-              'Location reveals',
-              description: 'Alerts when player locations are revealed',
-              importance: Importance.high,
-              enableVibration: true,
-              vibrationPattern: _revealVibrationPattern,
-            ),
-          );
+      final android = _notifications.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      await android?.createNotificationChannel(
+        AndroidNotificationChannel(
+          _revealNotificationChannelId,
+          'Location reveals',
+          description: 'Alerts when player locations are revealed',
+          importance: Importance.high,
+          enableVibration: true,
+          vibrationPattern: _revealVibrationPattern,
+        ),
+      );
+      await android?.createNotificationChannel(
+        AndroidNotificationChannel(
+          _eventNotificationChannelId,
+          'Circle and powerups',
+          description:
+              'Alerts when a runner leaves the circle or a powerup appears or is picked up',
+          importance: Importance.high,
+          enableVibration: true,
+          vibrationPattern: _revealVibrationPattern,
+        ),
+      );
     }
     final c = GameController._(await SharedPreferences.getInstance());
     c._connect();
+    Timer.periodic(const Duration(seconds: 2), (_) => c._sendLive());
     return c;
   }
 
@@ -187,13 +204,20 @@ class GameController extends ChangeNotifier {
 
     socket.on('location:request',
         (_) async => socket.emit('location:report', await _gather()));
-    socket.on('reveal:notice', (_) => toast('Location revealed', 'warn'));
+    socket.on('reveal:notice', (d) {
+      final hidden = d is Map && d['hidden'] == true;
+      toast(hidden ? 'Ghost hid you from this reveal' : 'Location revealed',
+          hidden ? '' : 'warn');
+    });
+    socket.on('live', (d) {
+      live = Live.fromJson(Map<String, dynamic>.from(d));
+      notifyListeners();
+    });
+    socket.on('notice', (d) => _onNotice(Map<String, dynamic>.from(d)));
     socket.on('locations:revealed', (d) {
       final m = Map<String, dynamic>.from(d);
-      locations = {
-        for (final e in Map<String, dynamic>.from(m['locations'] ?? {}).entries)
-          e.key: RevealedLoc.fromJson(Map<String, dynamic>.from(e.value))
-      };
+      locations = parseLocations(m['locations']);
+      hiddenRunners = (m['hidden'] as num?)?.toInt() ?? 0;
       lastRevealAt = (m['at'] as num?)?.toInt();
       notifyListeners();
       if (m['quiet'] != true) {
@@ -203,6 +227,51 @@ class GameController extends ChangeNotifier {
     });
 
     socket.connect();
+  }
+
+  void _onNotice(Map<String, dynamic> d) {
+    if (state == null) return;
+    final name = '${d['name']}', self = d['id'] == pid;
+    final power = powerupInfo('${d['kind']}');
+    switch (d['type']) {
+      case 'zone:out':
+        _alert('$name left the circle', 'Their live location is on your map.');
+      case 'zone:self':
+        _alert('You are outside the circle',
+            'Hunters see you live until you go back in.');
+      case 'zone:back':
+        toast(self
+            ? 'Back in the circle. You are hidden again.'
+            : '$name is back in the circle');
+      case 'powerup:spawn':
+        _alert('A powerup appeared: ${power.name}',
+            me?.role == 'runner' ? power.description : 'Runners may head there.',
+            kind: 'power');
+      case 'powerup:pickup':
+        _alert('$name picked up ${power.name}!', power.description,
+            kind: 'power');
+    }
+  }
+
+  /// Toast in the app plus a system notification, for phones in a pocket.
+  void _alert(String title, String body, {String kind = 'warn'}) {
+    toast(title, kind);
+    _showNotification(_notificationId++, title, body, _eventNotificationChannelId,
+        'Circle and powerups');
+  }
+
+  /// Shares the current position while a mode needs it: runners for the circle
+  /// and pickups, hunters only for the Hunter Ping powerup.
+  void _sendLive() {
+    final st = state, m = me, f = fix;
+    if (st == null || st.phase != 'playing' || m == null || f == null) return;
+    if (gpsErr != null || !socket.connected || m.status != 'active') return;
+    final needed = st.config.powerups || (st.zone != null && m.role == 'runner');
+    final t = DateTime.now().millisecondsSinceEpoch;
+    if (!needed || t - _lastLiveSent < 1500) return;
+    _lastLiveSent = t;
+    socket.emit('location:update',
+        {'lat': f.lat, 'lng': f.lng, 'accuracy': f.accuracy, 'ts': f.ts});
   }
 
   void _enter(String ev, Map<String, dynamic> payload,
@@ -241,6 +310,8 @@ class GameController extends ChangeNotifier {
     state = null;
     announced = false;
     locations = {};
+    hiddenRunners = 0;
+    live = Live.fromJson({});
     lastRevealAt = null;
     view = 'home';
     WakelockPlus.disable();
@@ -252,15 +323,18 @@ class GameController extends ChangeNotifier {
       socket.emit('lobby:setRole', {'playerId': id, 'role': role});
   void randomize() => socket.emit('lobby:randomize');
 
-  void sendConfig({String? roleMode, int? hunters, int? total, int? reveal}) {
-    final c = state!.config;
-    socket.emit('lobby:config', {
-      'roleMode': roleMode ?? c.roleMode,
-      'hunters': hunters ?? c.hunters,
-      'totalMinutes': total ?? c.totalMinutes,
-      'revealMinutes': reveal ?? c.revealMinutes,
-    });
-  }
+  /// Sends only the changed settings; the server keeps the others.
+  void sendConfig(Map<String, dynamic> changes) =>
+      socket.emit('lobby:config', changes);
+
+  /// The circle starts out around the host until they move it.
+  void setFortnite(bool on) => sendConfig({
+        'fortnite': on,
+        if (on && state!.config.zoneLat == null && fix != null) ...{
+          'zoneLat': fix!.lat,
+          'zoneLng': fix!.lng,
+        },
+      });
 
   void start() => socket.emitWithAck('game:start', {}, ack: (r) {
         if (r is Map && r['ok'] != true) toast('${r['error']}', 'err');
@@ -316,6 +390,7 @@ class GameController extends ChangeNotifier {
           p.timestamp.millisecondsSinceEpoch,
           DateTime.now().millisecondsSinceEpoch);
       gpsErr = null;
+      _sendLive();
       notifyListeners();
     }, onError: (_) {
       gpsErr = 'No GPS signal';
@@ -342,17 +417,24 @@ class GameController extends ChangeNotifier {
     return true;
   }
 
-  Future<void> _showRevealNotification() async {
+  Future<void> _showRevealNotification() => _showNotification(
+      1,
+      'Locations revealed',
+      'Player locations are now visible.',
+      _revealNotificationChannelId,
+      'Location reveals');
+
+  Future<void> _showNotification(int id, String title, String body,
+      String channelId, String channelName) async {
     if (!_notificationsAvailable) return;
     await _notifications.show(
-      id: 1,
-      title: 'Locations revealed',
-      body: 'Player locations are now visible.',
+      id: id,
+      title: title,
+      body: body,
       notificationDetails: NotificationDetails(
         android: AndroidNotificationDetails(
-          _revealNotificationChannelId,
-          'Location reveals',
-          channelDescription: 'Alerts when player locations are revealed',
+          channelId,
+          channelName,
           importance: Importance.high,
           priority: Priority.high,
           enableVibration: true,

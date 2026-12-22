@@ -7,15 +7,8 @@ import 'package:latlong2/latlong.dart';
 
 import 'controller.dart';
 import 'models.dart';
+import 'modes.dart';
 import 'theme.dart';
-
-// invert + hue-rotate(180deg): turns standard OSM tiles into a dark theme
-const _darkTiles = ColorFilter.matrix(<double>[
-  0.574, -1.430, -0.144, 0, 255,
-  -0.426, -0.430, -0.144, 0, 255,
-  -0.426, -1.430, 0.856, 0, 255,
-  0, 0, 0, 1, 0,
-]);
 
 class GameScreen extends StatefulWidget {
   final GameController c;
@@ -61,9 +54,15 @@ class _GameScreenState extends State<GameScreen> {
   void _fit() {
     final pts = [for (final l in c.locations.values) LatLng(l.lat, l.lng)];
     if (c.fix != null) pts.add(LatLng(c.fix!.lat, c.fix!.lng));
+    final z = c.state!.zone;
+    pts.addAll([
+      for (final l in [...c.live.runners.values, ...c.live.hunters.values]) LatLng(l.lat, l.lng),
+      for (final u in c.state!.powerups) LatLng(u.lat, u.lng),
+      if (z != null) ...circlePoints(LatLng(z.lat, z.lng), z.radiusAt(c.now), 4),
+    ]);
     if (pts.isEmpty) return;
     map.fitCamera(CameraFit.coordinates(
-        coordinates: pts, padding: const EdgeInsets.fromLTRB(70, 150, 70, 150), maxZoom: 18));
+        coordinates: pts, padding: const EdgeInsets.fromLTRB(70, 180, 70, 180), maxZoom: 18));
   }
 
   void _caughtTap() {
@@ -103,10 +102,13 @@ class _GameScreenState extends State<GameScreen> {
     final label = m.status == 'caught' ? 'out' : (m.role ?? '');
     final g = c.gps;
 
+    final active = m.role == 'runner' && m.status == 'active';
+
     String lastReveal = 'No reveal yet';
     if (c.lastRevealAt != null) {
       final mins = (now - c.lastRevealAt!) ~/ 60000;
       lastReveal = mins < 1 ? 'Revealed just now' : 'Revealed $mins min ago';
+      if (c.canSee && c.hiddenRunners > 0) lastReveal += ' · ${c.hiddenRunners} hidden by Ghost';
     }
 
     return Scaffold(
@@ -115,10 +117,12 @@ class _GameScreenState extends State<GameScreen> {
         // HUD
         Positioned(
           top: top + 8, left: 8, right: 8,
-          child: Container(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: _box(.92),
-            child: Row(children: [
+            child: Column(children: [
+            Row(children: [
               Pill(label.isEmpty ? '' : label[0].toUpperCase() + label.substring(1),
                   bg: m.role == 'hunter' ? cHunter : cRunner,
                   border: m.role == 'hunter' ? cHunter : cRunner,
@@ -128,15 +132,22 @@ class _GameScreenState extends State<GameScreen> {
               const SizedBox(width: 12),
               _clock('Next reveal', playing ? (st.revealing ? 'now' : fmtMs(st.nextRevealAt - now)) : '--:--'),
             ]),
+            if (playing && st.zone != null) _zoneStrip(st.zone!, now, active),
+            ]),
           ),
-        ),
-        // map buttons
-        Positioned(
-          right: 8, top: top + 78,
-          child: Column(children: [
+          if (playing && active && c.live.outside)
+            _banner(Icons.warning_amber_rounded, 'Outside the circle. Hunters see you live.', null),
+          if (playing)
+            for (final l in c.live.runners.values)
+              _banner(Icons.my_location_rounded, '${l.name} is outside the circle',
+                  () => map.move(LatLng(l.lat, l.lng), 17)),
+          const SizedBox(height: 12),
+          // map buttons
+          Align(alignment: Alignment.centerRight, child: Column(children: [
             _round('Fit', _fit),
             const SizedBox(height: 8),
             _round('Me', () => c.fix == null ? null : map.move(LatLng(c.fix!.lat, c.fix!.lng), map.camera.zoom < 17 ? 17 : map.camera.zoom)),
+          ])),
           ]),
         ),
         // dock
@@ -174,10 +185,12 @@ class _GameScreenState extends State<GameScreen> {
                               decoration: p.status == 'caught' ? TextDecoration.lineThrough : null)),
                     ),
                 ]),
-                if (playing && m.role == 'runner' && m.status == 'active') ...[
+                if (playing && active) ..._effects(now),
+                if (playing && active) ...[
                   const SizedBox(height: 10),
                   AppButton(armed ? 'Tap again to confirm' : 'I was caught', _caughtTap, kind: BtnKind.danger),
                 ],
+                if (playing) for (final u in st.powerups) _powerupRow(u, active),
                 if (c.isHost && playing) ...[
                   const SizedBox(height: 10),
                   AppButton('End game', _confirmEnd, kind: BtnKind.ghost, small: true),
@@ -191,11 +204,173 @@ class _GameScreenState extends State<GameScreen> {
     );
   }
 
+  Widget _zoneStrip(Zone z, int now, bool active) {
+    final r = z.radiusAt(now), f = c.fix;
+    var text = '', col = cMuted;
+    if (active && f != null) {
+      final d = r - metersBetween(LatLng(f.lat, f.lng), LatLng(z.lat, z.lng));
+      text = d >= 0 ? '${fmtDist(d)} to the edge' : '${fmtDist(-d)} outside';
+      col = d < 0 ? cHunter : d < 40 ? cPowerup : cRunner;
+    }
+    final shrinking = now < z.smallestAt;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Column(children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(99),
+          child: LinearProgressIndicator(
+            minHeight: 4,
+            value: ((now - z.startsAt) / (z.smallestAt - z.startsAt)).clamp(0.0, 1.0),
+            color: cZone,
+            backgroundColor: cLine,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Row(children: [
+          const Icon(Icons.blur_circular_rounded, size: 16, color: cZone),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+                shrinking
+                    ? 'Circle ${fmtDist(r)}, smallest in ${fmtMs(z.smallestAt - now)}'
+                    : 'Circle ${fmtDist(r)}, at its smallest',
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13, fontFeatures: [FontFeature.tabularFigures()])),
+          ),
+          if (text.isNotEmpty)
+            Text(text, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: col)),
+        ]),
+      ]),
+    );
+  }
+
+  Widget _banner(IconData icon, String text, VoidCallback? onTap) => Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Material(
+          color: cHunter,
+          borderRadius: BorderRadius.circular(12),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              child: Row(children: [
+                Icon(icon, size: 20, color: const Color(0xFF1A0903)),
+                const SizedBox(width: 8),
+                Expanded(
+                    child: Text(text,
+                        style: const TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF1A0903)))),
+                if (onTap != null)
+                  const Text('Show', style: TextStyle(fontWeight: FontWeight.w800, color: Color(0xFF1A0903))),
+              ]),
+            ),
+          ),
+        ),
+      );
+
+  /// This runner's active powerups.
+  List<Widget> _effects(int now) {
+    final l = c.live;
+    final items = <(String, String)>[
+      if (l.ghosts > 0) ('ghost', l.ghosts > 1 ? 'Hidden from next ${l.ghosts} reveals' : 'Hidden from next reveal'),
+      if (l.shieldUntil > now) ('shield', 'Shield ${fmtMs(l.shieldUntil - now)}'),
+      if (l.pingUntil > now) ('ping', 'Hunters visible ${fmtMs(l.pingUntil - now)}'),
+    ];
+    if (items.isEmpty) return const [];
+    return [
+      const SizedBox(height: 10),
+      Wrap(spacing: 6, runSpacing: 6, children: [
+        for (final (kind, text) in items)
+          Container(
+            padding: const EdgeInsets.fromLTRB(8, 5, 12, 5),
+            decoration: BoxDecoration(
+              color: powerupInfo(kind).color.withOpacity(.15),
+              border: Border.all(color: powerupInfo(kind).color),
+              borderRadius: BorderRadius.circular(99),
+            ),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(powerupInfo(kind).icon, size: 16, color: powerupInfo(kind).color),
+              const SizedBox(width: 6),
+              Text(text,
+                  style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: powerupInfo(kind).color,
+                      fontFeatures: const [FontFeature.tabularFigures()])),
+            ]),
+          ),
+      ]),
+    ];
+  }
+
+  Widget _powerupRow(Powerup u, bool active) {
+    final info = powerupInfo(u.kind), f = c.fix;
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: () => map.move(LatLng(u.lat, u.lng), 17),
+        child: Row(children: [
+          PowerupBadge(u.kind, size: 34),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(info.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+              Text(active ? info.description : 'Runners can pick this up.',
+                  style: const TextStyle(color: cMuted, fontSize: 13)),
+            ]),
+          ),
+          if (f != null) ...[
+            const SizedBox(width: 8),
+            Text(fmtDist(metersBetween(LatLng(f.lat, f.lng), LatLng(u.lat, u.lng))),
+                style: TextStyle(fontWeight: FontWeight.w700, color: info.color)),
+          ],
+        ]),
+      ),
+    );
+  }
+
+  Widget _nameTag(String text, {Color border = cLine}) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+            color: cBg.withOpacity(.92), border: Border.all(color: border), borderRadius: BorderRadius.circular(6)),
+        child: Text(text,
+            overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+      );
+
+  /// Pulsing dot with a name tag, for positions that update live.
+  List<Marker> _liveMarkers(String id, RevealedLoc l, Color color) {
+    final ll = LatLng(l.lat, l.lng);
+    return [
+      Marker(
+        key: ValueKey('live$id'),
+        point: ll, width: 64, height: 64,
+        child: Pulse(
+          color: color, size: 64,
+          child: Container(
+            width: 20, height: 20,
+            decoration: BoxDecoration(
+                shape: BoxShape.circle, color: color, border: Border.all(color: Colors.white, width: 3)),
+          ),
+        ),
+      ),
+      Marker(
+        key: ValueKey('tag$id'),
+        point: ll, width: 180, height: 44, alignment: Alignment.topCenter,
+        child: Align(
+            alignment: Alignment.topCenter,
+            child: _nameTag('${l.name} · ${l.stale ? 'signal lost' : 'live'}', border: color)),
+      ),
+    ];
+  }
+
   Widget _map(Player m) {
+    final st = c.state!;
     final accCircles = <CircleMarker>[], dots = <CircleMarker>[];
     final labels = <Marker>[];
     if (c.canSee) {
       c.locations.forEach((id, l) {
+        if (c.live.runners.containsKey(id)) return; // shown live instead
         final p = c.state!.players.where((x) => x.id == id).firstOrNull;
         final col = p?.status == 'caught' ? cCaught : cRunner;
         final ll = LatLng(l.lat, l.lng);
@@ -209,14 +384,7 @@ class _GameScreenState extends State<GameScreen> {
           point: ll, width: 160, height: 44, alignment: Alignment.topCenter,
           child: Align(
             alignment: Alignment.topCenter,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                  color: cBg.withOpacity(.92), border: Border.all(color: cLine), borderRadius: BorderRadius.circular(6)),
-              child: Text(l.name + (l.stale ? ' (old fix)' : ''),
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
-            ),
+            child: _nameTag(l.name + (l.stale ? ' (old fix)' : '')),
           ),
         ));
       });
@@ -235,16 +403,21 @@ class _GameScreenState extends State<GameScreen> {
         },
       ),
       children: [
-        ColorFiltered(
-          colorFilter: _darkTiles,
-          child: TileLayer(
-            urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-            userAgentPackageName: 'com.example.manhunt', // change to your app id
-            maxNativeZoom: 19,
-          ),
-        ),
+        darkTileLayer(),
+        if (st.zone != null)
+          ...zoneLayers(LatLng(st.zone!.lat, st.zone!.lng), st.zone!.radiusAt(c.now), st.zone!.endRadius),
         CircleLayer(circles: [...accCircles, ...dots]),
-        MarkerLayer(markers: labels),
+        MarkerLayer(markers: [
+          for (final u in st.powerups)
+            Marker(
+              key: ValueKey('power${u.id}'),
+              point: LatLng(u.lat, u.lng), width: 84, height: 84,
+              child: Pulse(color: powerupInfo(u.kind).color, size: 84, child: PowerupBadge(u.kind, size: 38)),
+            ),
+          ...labels,
+          for (final e in c.live.runners.entries) ..._liveMarkers(e.key, e.value, cRunner),
+          for (final e in c.live.hunters.entries) ..._liveMarkers(e.key, e.value, cHunter),
+        ]),
         if (f != null)
           CircleLayer(circles: [
             CircleMarker(
